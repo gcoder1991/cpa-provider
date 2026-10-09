@@ -7,9 +7,10 @@
  */
 
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { getBuiltinModels, type BuiltinProvider } from "@earendil-works/pi-ai/providers/all";
+import { getBuiltinModels, getBuiltinProviders, type BuiltinProvider } from "@earendil-works/pi-ai/providers/all";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/compat";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { findMetadata } from "./model-metadata.ts";
 
 const PROVIDER_ID = "cpa";
 const DEFAULT_SERVER_URL = "http://127.0.0.1:8317";
@@ -78,6 +79,7 @@ function metadataProviderIds(model: CpaModel): BuiltinProvider[] {
 	if (value.includes("kimi") || value.includes("moonshot")) return ["moonshotai", "kimi-coding"];
 	if (value.includes("grok") || value.includes("xai")) return ["xai"];
 	if (value.includes("deepseek")) return ["deepseek"];
+	if (value.includes("qwen")) return ["qwen-token-plan", "qwen-token-plan-cn", "qwen-token-plan-individual"];
 	if (value.includes("gpt") || value.includes("codex") || value.includes("openai")) {
 		return ["openai", "openai-codex"];
 	}
@@ -88,24 +90,18 @@ function useResponsesApi(model: CpaModel): boolean {
 	const value = `${model.ownedBy ?? ""}/${model.id}`.toLowerCase();
 	return (value.includes("openai") || value.includes("gpt") || value.includes("codex")) && !value.includes("image");
 }
-function loadMetadata(models: readonly CpaModel[]): Map<string, Model<Api>> {
-	const providerIds = [...new Set(models.flatMap(metadataProviderIds))];
-	return new Map(
-		providerIds.flatMap((providerId) =>
-			getBuiltinModels(providerId).map((model) => [`${providerId}\0${model.id}`, model]),
-		),
-	);
+function loadMetadata(): Model<Api>[] {
+	// Stable fallback order when an ID exists in multiple non-preferred providers.
+	return getBuiltinProviders().sort().flatMap((providerId) => getBuiltinModels(providerId));
 }
 
 async function discoverModels(apiKey: string | undefined, signal?: AbortSignal): Promise<Model<Api>[]> {
 	const payload = await fetchJson(`${inferenceUrl}/models`, apiKey, signal);
 	const models = parseModelList(payload);
-	const metadata = loadMetadata(models);
+	const metadata = loadMetadata();
 	return models.map((entry) => {
 		const providerIds = metadataProviderIds(entry);
-		const source = providerIds
-			.map((providerId) => metadata.get(`${providerId}\0${entry.id}`))
-			.find((model) => model !== undefined);
+		const source = findMetadata(entry.id, metadata, providerIds);
 		// Kimi rejects the OpenAI "developer" role (official moonshotai catalog sets this too)
 		const compat = providerIds.includes("moonshotai") ? { supportsDeveloperRole: false } : undefined;
 		return {

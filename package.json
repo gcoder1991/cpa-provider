@@ -7,8 +7,12 @@
   "homepage": "https://github.com/gcoder1991/cpa-provider#readme",
   "files": [
     "index.ts",
+    "model-metadata.ts",
     "README.md"
   ],
+  "scripts": {
+    "test": "node --test model-metadata.test.ts"
+  },
   "keywords": [
     "pi-package",
     "pi-extension",

@@ -79,7 +79,19 @@ Fast mode sends `service_tier: "priority"`, the backward-compatible name for Ope
 - image input support
 - pricing metadata
 
-Unknown IDs remain available with conservative defaults: 128K context, 16K maximum output, text-only input, and reasoning disabled.
+Matching searches all bundled chat-model catalogs, using this order:
+
+1. Exact, case-sensitive model ID.
+2. Longest catalog ID that prefixes the requested ID, followed by `-`, `_`, `:`, or `/`. For example, `glm-5.3-ali` matches `glm-5.3`, but `glm-5.30` does not.
+3. For the same matching ID in multiple providers, existing family-based provider preferences win (including Qwen token-plan providers). Otherwise, the first provider in alphabetical order wins. Provider metadata can differ; this fallback is deterministic, not a guarantee of upstream capabilities.
+
+For example, `qwen3.8-max` matches exactly; aliases can inherit metadata via prefix matching. A longer or exact ID always beats a shorter prefix, even in a preferred provider. Matching does not strip provider prefixes or correct spelling. It only supplies metadata: the original CPA model ID, endpoint, and API selection are retained. Prefix matching may overestimate capabilities for a distinct model variant; use Pi's `modelOverrides` when needed.
+
+IDs with no match remain available with conservative defaults: 128K context, 16K maximum output, text-only input, and reasoning disabled.
+
+### Tests
+
+Run `npm test` with Node.js 22.18+ (native TypeScript stripping).
 
 ## Update
 
