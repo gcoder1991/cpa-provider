@@ -1,6 +1,6 @@
 {
   "name": "cpa-provider",
-  "version": "0.2.3",
+  "version": "0.2.5",
   "description": "CLIProxyAPI provider extension for pi with automatic model discovery",
   "type": "module",
   "license": "MIT",
@@ -11,7 +11,7 @@
     "README.md"
   ],
   "scripts": {
-    "test": "node --test model-metadata.test.ts"
+    "test": "node --test model-metadata.test.ts index.test.ts"
   },
   "keywords": [
     "pi-package",

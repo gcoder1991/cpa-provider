@@ -1,5 +1,5 @@
 /**
- * CLIProxyAPI provider for pi 0.84.x.
+ * CLIProxyAPI provider for pi.
  *
  * Install: ~/.pi/agent/extensions/cpa-provider/index.ts
  * Configure: /login cpa
@@ -7,10 +7,10 @@
  */
 
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { getBuiltinModels, getBuiltinProviders, type BuiltinProvider } from "@earendil-works/pi-ai/providers/all";
+import * as catalog from "@earendil-works/pi-ai/providers/all";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/compat";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { findMetadata } from "./model-metadata.ts";
+import { parseArgs, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { DEFAULT_CHAT_THINKING_LEVEL_MAP, findMetadata, isNonChatModel, metadataProviderIds } from "./model-metadata.ts";
 
 const PROVIDER_ID = "cpa";
 const DEFAULT_SERVER_URL = "http://127.0.0.1:8317";
@@ -71,59 +71,82 @@ function parseModelList(payload: unknown): CpaModel[] {
 	});
 }
 
-function metadataProviderIds(model: CpaModel): BuiltinProvider[] {
-	const value = `${model.ownedBy ?? ""}/${model.id}`.toLowerCase();
-	if (value.includes("claude") || value.includes("anthropic")) return ["anthropic"];
-	if (value.includes("gemini") || value.includes("google")) return ["google"];
-	if (value.includes("glm") || value.includes("zai") || value.includes("z-ai")) return ["zai"];
-	if (value.includes("kimi") || value.includes("moonshot")) return ["moonshotai", "kimi-coding"];
-	if (value.includes("grok") || value.includes("xai")) return ["xai"];
-	if (value.includes("deepseek")) return ["deepseek"];
-	if (value.includes("qwen")) return ["qwen-token-plan", "qwen-token-plan-cn", "qwen-token-plan-individual"];
-	if (value.includes("gpt") || value.includes("codex") || value.includes("openai")) {
-		return ["openai", "openai-codex"];
-	}
-	return [];
-}
-
 function useResponsesApi(model: CpaModel): boolean {
 	const value = `${model.ownedBy ?? ""}/${model.id}`.toLowerCase();
 	return (value.includes("openai") || value.includes("gpt") || value.includes("codex")) && !value.includes("image");
 }
-function loadMetadata(): Model<Api>[] {
-	// Stable fallback order when an ID exists in multiple non-preferred providers.
-	return getBuiltinProviders().sort().flatMap((providerId) => getBuiltinModels(providerId));
+
+const providers = catalog.getBuiltinProviders().sort();
+const metadata: Model<Api>[] = providers.flatMap((provider) => catalog.getBuiltinModels(provider));
+// Older pi releases only expose the chat catalog.
+const imageOnlyIds = new Set(
+	providers.flatMap((provider) => catalog.getBuiltinImageModels?.(provider).map((model) => model.id.toLowerCase()) ?? []),
+);
+for (const model of metadata) imageOnlyIds.delete(model.id.toLowerCase());
+
+function resolveMetadata(entry: CpaModel) {
+	const providerIds = metadataProviderIds(entry);
+	const imageOnly = imageOnlyIds.has(entry.id.toLowerCase());
+	const source = imageOnly ? undefined : findMetadata(entry.id, metadata, providerIds);
+	const fallbackReasoning = !source && !imageOnly && !isNonChatModel(entry.id);
+	return { source, providerIds, fallbackReasoning };
 }
 
-async function discoverModels(apiKey: string | undefined, signal?: AbortSignal): Promise<Model<Api>[]> {
-	const payload = await fetchJson(`${inferenceUrl}/models`, apiKey, signal);
-	const models = parseModelList(payload);
-	const metadata = loadMetadata();
-	return models.map((entry) => {
-		const providerIds = metadataProviderIds(entry);
-		const source = findMetadata(entry.id, metadata, providerIds);
-		// Kimi rejects the OpenAI "developer" role (official moonshotai catalog sets this too)
-		const compat = providerIds.includes("moonshotai") ? { supportsDeveloperRole: false } : undefined;
-		return {
-			id: entry.id,
-			name: entry.name ?? source?.name ?? entry.id,
-			api: useResponsesApi(entry) ? "openai-responses" : "openai-completions",
-			provider: PROVIDER_ID,
-			baseUrl: inferenceUrl,
-			reasoning: source?.reasoning ?? false,
-			thinkingLevelMap: source?.thinkingLevelMap,
-			...(source?.compat ?? compat ? { compat: { ...source?.compat, ...compat } } : {}),
-			input: source?.input ?? ["text"],
-			cost: source?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-			contextWindow: source?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
-			maxTokens: source?.maxTokens ?? DEFAULT_MAX_TOKENS,
-		};
-	});
+function buildModel(entry: CpaModel | Model<Api>): Model<Api> {
+	const cached = "api" in entry ? entry : undefined;
+	const { source, providerIds, fallbackReasoning } = resolveMetadata(entry);
+	const exact = source?.id.toLowerCase() === entry.id.toLowerCase();
+	// Kimi rejects the OpenAI "developer" role.
+	const compat = providerIds.includes("moonshotai") ? { supportsDeveloperRole: false } : undefined;
+	return {
+		id: entry.id,
+		name: entry.name ?? (exact ? source.name : entry.id),
+		api: cached?.api ?? (useResponsesApi(entry) ? "openai-responses" : "openai-completions"),
+		provider: PROVIDER_ID,
+		baseUrl: inferenceUrl,
+		reasoning: source?.reasoning ?? fallbackReasoning,
+		thinkingLevelMap: fallbackReasoning ? { ...DEFAULT_CHAT_THINKING_LEVEL_MAP } : source?.thinkingLevelMap,
+		compat: compat ? { ...source?.compat, ...compat } : source?.compat ?? cached?.compat,
+		input: source?.input ?? ["text"],
+		cost: source?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: source?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
+		maxTokens: source?.maxTokens ?? DEFAULT_MAX_TOKENS,
+	};
 }
 
 export default function cpaExtension(pi: ExtensionAPI): void {
 	let fastMode = /^(1|true|on)$/iu.test(process.env.CPA_FAST_MODE ?? "");
 	const responsesApi = openAIResponsesApi();
+
+	const applyThinkingDefault = (ctx: ExtensionContext, source: "startup" | "new" | "set" | "cycle") => {
+		const model = ctx.model;
+		if (model?.provider !== PROVIDER_ID || !model.reasoning || model.thinkingLevelMap?.off === null) return;
+		if (!resolveMetadata(model).fallbackReasoning) return;
+		const key = `${model.provider}/${model.id}`;
+		if (pi.getSettings?.().modelThinkingLevels?.[key] !== undefined) return;
+		if (source === "startup" || source === "new") {
+			// CLI resume also emits "startup" after pi has restored the transcript.
+			if (ctx.sessionManager.getBranch().some((entry) => entry.type === "message")) return;
+			const args = parseArgs(process.argv.slice(2));
+			if (args.thinking) return;
+			const spec = args.model?.trim().toLowerCase();
+			if (
+				spec && spec !== key.toLowerCase() && spec !== model.id.toLowerCase() &&
+				/:(off|minimal|low|medium|high|xhigh|max)$/u.test(spec)
+			) return;
+		}
+		const scoped = ctx.scopedModels.find((s) => s.model.provider === model.provider && s.model.id === model.id);
+		if (source !== "set" && scoped?.thinkingLevel !== undefined) return;
+		pi.setThinkingLevel("off");
+	};
+
+	pi.on("model_select", (event, ctx) => {
+		if (event.source !== "restore") applyThinkingDefault(ctx, event.source);
+	});
+
+	pi.on("session_start", (event, ctx) => {
+		if (event.reason === "startup" || event.reason === "new") applyThinkingDefault(ctx, event.reason);
+	});
 
 	pi.registerCommand("cpa-fast", {
 		description: "Toggle OpenAI Fast mode for CPA requests",
@@ -174,14 +197,16 @@ export default function cpaExtension(pi: ExtensionAPI): void {
 				},
 			}),
 		refreshModels: async (context) => {
-			const cached = (context.stored?.models ?? []).filter(
-				(model): model is Model<Api> =>
-					model.provider === PROVIDER_ID &&
-					(model.api === "openai-responses" || model.api === "openai-completions"),
-			);
-			if (!context.allowNetwork || context.signal.aborted) return cached;
+			if (!context.allowNetwork || context.signal.aborted) {
+				return (context.stored?.models ?? []).filter(
+					(model): model is Model<Api> =>
+						model.provider === PROVIDER_ID && typeof model.id === "string" &&
+						(model.api === "openai-responses" || model.api === "openai-completions"),
+				).map(buildModel);
+			}
 			const apiKey = context.credential?.type === "api_key" ? context.credential.key : undefined;
-			const models = await discoverModels(apiKey, context.signal);
+			const payload = await fetchJson(`${inferenceUrl}/models`, apiKey, context.signal);
+			const models = parseModelList(payload).map(buildModel);
 			if (!context.signal.aborted) {
 				await context.publish({ persist: { models, checkedAt: Date.now() } });
 			}

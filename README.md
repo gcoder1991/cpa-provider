@@ -81,17 +81,21 @@ Fast mode sends `service_tier: "priority"`, the backward-compatible name for Ope
 
 Matching searches all bundled chat-model catalogs, using this order:
 
-1. Exact, case-sensitive model ID.
-2. Longest catalog ID that prefixes the requested ID, followed by `-`, `_`, `:`, or `/`. For example, `glm-5.3-ali` matches `glm-5.3`, but `glm-5.30` does not.
-3. For the same matching ID in multiple providers, existing family-based provider preferences win (including Qwen token-plan providers). Otherwise, the first provider in alphabetical order wins. Provider metadata can differ; this fallback is deterministic, not a guarantee of upstream capabilities.
+1. Exact, case-insensitive model ID.
+2. Longest catalog ID that prefixes the requested ID (case-insensitive), followed by `-`, `_`, `:`, or `/` (excluding minor version continuations like `claude-opus-5-6` after `claude-opus-5`). For example, `glm-5.3-ali` matches `glm-5.3` and `DeepSeek-Flash` matches `deepseek-flash`.
+3. For an unlisted chat model version, prefer the most specific matching series, then the preferred provider, then the latest version at or below the requested version. If all versions are newer, use the earliest one. For example, a catalog with `kimi-k2.7-code` can supply capabilities for `kimi-k2.8-code` while keeping the new model's ID and display name.
+
+For identical IDs across providers, the model family determines provider preference. If the family is unknown, the extension checks `owned_by`. Exact case breaks remaining ties for direct matches, followed by alphabetical provider order.
 
 For example, `qwen3.8-max` matches exactly; aliases can inherit metadata via prefix matching. A longer or exact ID always beats a shorter prefix, even in a preferred provider. Matching does not strip provider prefixes or correct spelling. It only supplies metadata: the original CPA model ID, endpoint, and API selection are retained. Prefix matching may overestimate capabilities for a distinct model variant; use Pi's `modelOverrides` when needed.
 
-IDs with no match remain available with conservative defaults: 128K context, 16K maximum output, text-only input, and reasoning disabled.
+Unknown chat models have 128K context, 16K maximum output, text-only input and four thinking levels (`off`, `low`, `medium`, `high`). New sessions and model switches default to `off`. Restoring a session preserves the saved level. Explicit CLI levels, scoped model levels and per-model settings exposed by pi take precedence. The provider does not change pi's global default.
+
+Image-only IDs from pi's image catalog and utility IDs such as `embedding`, `reranker`, `audio` and `tts` stay at `off` unless the ID also matches a chat model exactly. Cached models use the same local capability lookup as freshly discovered models.
 
 ### Tests
 
-Run `npm test` with Node.js 22.18+ (native TypeScript stripping).
+Run `npm install` and `npm test` with Node.js 22.19+.
 
 ## Update
 
